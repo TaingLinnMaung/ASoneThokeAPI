@@ -1,6 +1,8 @@
 <?php
 
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Laravel\Passport\ClientRepository;
+use phpseclib4\Crypt\RSA;
 use Tests\TestCase;
 
 /*
@@ -47,4 +49,17 @@ expect()->extend('toBeOne', function () {
 function something()
 {
     // ..
+}
+
+function configurePassportTestClient(): void
+{
+    static $key;
+    $key ??= RSA::createKey(2048);
+
+    config([
+        'passport.private_key' => (string) $key,
+        'passport.public_key' => (string) $key->getPublicKey(),
+    ]);
+
+    app(ClientRepository::class)->createPersonalAccessGrantClient('Passport test', 'users');
 }

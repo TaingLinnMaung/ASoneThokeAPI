@@ -2,23 +2,34 @@
 
 namespace App\Providers;
 
+use App\Enums\UserRole;
+use App\Models\User;
+use Carbon\CarbonInterval;
+use Illuminate\Cache\RateLimiting\Limit;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
+use Illuminate\Support\Str;
+use Laravel\Passport\Passport;
 
 class AppServiceProvider extends ServiceProvider
 {
-    /**
-     * Register any application services.
-     */
-    public function register(): void
-    {
-        //
-    }
-
-    /**
-     * Bootstrap any application services.
-     */
     public function boot(): void
     {
-        //
+        Passport::personalAccessTokensExpireIn(CarbonInterval::day());
+
+        RateLimiter::for('api-login', function (Request $request): array {
+            $email = $request->input('email');
+            $email = is_string($email) ? Str::lower(trim($email)) : '';
+            $ip = $request->ip();
+
+            return [
+                Limit::perMinute(60)->by('ip:'.$ip),
+                Limit::perMinute(5)->by('credentials:'.hash('sha256', $email.'|'.$ip)),
+            ];
+        });
+
+        Gate::define('manage-user-roles', fn (User $user): bool => $user->role === UserRole::SuperAdmin);
     }
 }
