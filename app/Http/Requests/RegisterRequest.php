@@ -27,6 +27,7 @@ class RegisterRequest extends FormRequest
                 },
             ],
             'role' => ['missing'],
+            'status' => ['missing'],
         ];
     }
 }

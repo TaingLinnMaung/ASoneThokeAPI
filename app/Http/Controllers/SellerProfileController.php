@@ -9,6 +9,7 @@ use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
+use Illuminate\Support\Facades\DB;
 
 class SellerProfileController extends Controller
 {
@@ -18,7 +19,7 @@ class SellerProfileController extends Controller
         $user = $request->user();
 
         try {
-            $profile = $user->sellerProfile()->create($request->validated());
+            $profile = DB::transaction(fn () => $user->sellerProfile()->create($request->validated()));
         } catch (UniqueConstraintViolationException) {
             abort(Response::HTTP_CONFLICT, 'A seller profile already exists for this account.');
         }

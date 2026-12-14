@@ -15,6 +15,7 @@ class SellerProfileFactory extends Factory
         return [
             'user_id' => User::factory(),
             'shop_name' => fake()->company(),
+            'slug' => 'seller-'.fake()->uuid(),
             'description' => fake()->paragraph(),
         ];
     }

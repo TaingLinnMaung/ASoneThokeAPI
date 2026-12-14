@@ -30,6 +30,7 @@ class AppServiceProvider extends ServiceProvider
             ];
         });
 
-        Gate::define('manage-user-roles', fn (User $user): bool => $user->role === UserRole::SuperAdmin);
+        Gate::define('moderate-marketplace', fn (User $user): bool => $user->isActive() && in_array($user->role, [UserRole::Admin, UserRole::SuperAdmin], true));
+        Gate::define('manage-user-roles', fn (User $user): bool => $user->isActive() && $user->role === UserRole::SuperAdmin);
     }
 }

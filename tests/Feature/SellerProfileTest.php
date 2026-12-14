@@ -18,9 +18,9 @@ it('defaults to pending and links one seller profile to a regular user', functio
         ->and($profile->user->role)->toBe(UserRole::User)
         ->and($profile->user->sellerProfile->is($profile))->toBeTrue();
 
-    $profile->user->delete();
+    expect(fn () => DB::transaction(fn () => $profile->user->delete()))->toThrow(QueryException::class);
 
-    $this->assertModelMissing($profile);
+    $this->assertModelExists($profile);
 });
 
 it('rejects a second profile for the same user', function () {

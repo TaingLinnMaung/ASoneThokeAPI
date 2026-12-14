@@ -10,6 +10,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use Laravel\Passport\AccessToken;
 use Laravel\Passport\Passport;
@@ -19,7 +20,7 @@ class AuthController extends Controller
     public function register(RegisterRequest $request): JsonResponse
     {
         try {
-            $user = User::create($request->validated());
+            $user = DB::transaction(fn () => User::create($request->validated()));
         } catch (UniqueConstraintViolationException) {
             throw ValidationException::withMessages(['email' => __('validation.unique', ['attribute' => 'email'])]);
         }
@@ -43,6 +44,7 @@ class AuthController extends Controller
 
         /** @var User $user */
         $user = $guard->getLastAttempted();
+        abort_unless($user->isActive(), 403, 'Account is suspended.');
         $token = $user->createToken('First-party API');
 
         return response()->json([

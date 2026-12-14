@@ -29,6 +29,12 @@ return [
     */
 
     'disks' => [
+        'marketplace' => [
+            'driver' => 'local',
+            'root' => storage_path('app/marketplace'),
+            'serve' => false,
+            'throw' => true,
+        ],
 
         'local' => [
             'driver' => 'local',
