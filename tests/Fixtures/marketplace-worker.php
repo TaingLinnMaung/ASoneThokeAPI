@@ -1,5 +1,6 @@
 <?php
 
+use App\Models\Asset;
 use App\Models\Product;
 use App\Models\User;
 use App\Services\AssetUploadService;
@@ -25,7 +26,23 @@ DB::purge('pgsql');
 DB::statement("SET application_name = 'marketplace_test_worker'");
 try {
     $user = User::findOrFail($input['user_id']);
-    if ($input['operation'] === 'checkout') {
+    if ($input['operation'] === 'initiate-asset') {
+        config([
+            'assets.user_quota_bytes' => $input['quota'],
+            'assets.global_quota_bytes' => $input['quota'],
+            'filesystems.disks.r2.key' => 'test-key',
+            'filesystems.disks.r2.secret' => 'test-secret',
+            'filesystems.disks.r2.bucket' => 'test-bucket',
+            'filesystems.disks.r2.endpoint' => 'https://test.r2.cloudflarestorage.com',
+        ]);
+        $result = app(App\Services\Assets\AssetUploadService::class)->initiate($user, [
+            'filename' => 'notes.txt', 'mime_type' => 'text/plain', 'expected_size_bytes' => 12,
+        ]);
+        echo json_encode(['status' => 201, 'asset_id' => $result['asset']->id]);
+    } elseif ($input['operation'] === 'complete-asset') {
+        $asset = app(App\Services\Assets\AssetUploadService::class)->complete(Asset::findOrFail($input['asset_id']));
+        echo json_encode(['status' => 202, 'asset_id' => $asset->id]);
+    } elseif ($input['operation'] === 'checkout') {
         $result = app(CheckoutService::class)->checkout($user, $input['product_id'], $input['key']);
         echo json_encode(['status' => $result['created'] ? 201 : 200, 'order_id' => $result['order']->id]);
     } else {

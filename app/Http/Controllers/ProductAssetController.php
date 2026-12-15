@@ -23,7 +23,7 @@ class ProductAssetController extends Controller
         Gate::authorize('update', $product);
         $asset = $uploads->upload($product, $request->file('file'), $request->safe()->except('file'));
 
-        return AssetResource::make($asset)->response()->setStatusCode(202);
+        return AssetResource::make($asset)->response()->setStatusCode(201);
     }
 
     public function update(Request $request, Product $product, ProductAsset $asset): AssetResource

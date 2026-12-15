@@ -3,6 +3,7 @@
 namespace App\Console\Commands;
 
 use App\Enums\AssetStatus;
+use App\Models\Asset;
 use App\Models\Product;
 use App\Models\ProductAsset;
 use App\Models\SellerProfile;
@@ -40,7 +41,8 @@ class CleanupMarketplaceUploads extends Command
         $disk = Storage::disk($diskName);
         foreach ($disk->getDriver()->listContents('assets', true) as $item) {
             if ($item->isFile() && $item->lastModified() < $cutoff->timestamp
-                && ! ProductAsset::where('storage_disk', $diskName)->where('storage_key', $item->path())->exists()) {
+                && ! ProductAsset::where('storage_disk', $diskName)->where('storage_key', $item->path())->exists()
+                && ! Asset::where('disk', $diskName)->where('object_key', $item->path())->exists()) {
                 $disk->delete($item->path());
             }
         }

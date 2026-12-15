@@ -9,3 +9,4 @@ Artisan::command('inspire', function () {
 })->purpose('Display an inspiring quote');
 
 Schedule::command('marketplace:cleanup-uploads')->hourly()->withoutOverlapping();
+Schedule::command('assets:cleanup')->everyFifteenMinutes()->withoutOverlapping();

@@ -27,7 +27,7 @@ it('delivers private PDFs only to entitled viewers and never leaks storage keys'
     $this->get($url)->assertOk()->assertDownload('asset-'.$asset->id.'.pdf')->assertHeader('X-Content-Type-Options', 'nosniff');
     $this->getJson('/api/library/'.$asset->product_id)->assertOk()->assertJsonMissingPath('data.assets.0.storage_key');
     Auth::forgetGuards();
-    $this->get('/storage/'.$asset->storage_key)->assertForbidden();
+    $this->get('/storage/'.$asset->storage_key)->assertNotFound();
 });
 
 it('rechecks entitlement account and takedown state on previously issued links', function (string $change) {

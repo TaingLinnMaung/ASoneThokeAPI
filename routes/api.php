@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\AdminDirectoryController;
 use App\Http\Controllers\AssetAccessController;
+use App\Http\Controllers\AssetController;
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\CatalogController;
 use App\Http\Controllers\LibraryController;
@@ -43,8 +44,18 @@ Route::get('products/{product}', [CatalogController::class, 'show'])->whereNumbe
 Route::post('assets/{asset}/access', [AssetAccessController::class, 'store'])->middleware('throttle:60,1');
 Route::get('assets/{asset}/delivery', [AssetAccessController::class, 'show'])
     ->middleware('signed')->name('assets.deliver');
+Route::put('assets/{uploadAsset}/upload', [AssetController::class, 'upload'])
+    ->whereUuid('uploadAsset')->middleware(['signed', 'throttle:60,1'])->name('assets.upload');
+Route::get('assets/{uploadAsset}/download', [AssetController::class, 'download'])
+    ->whereUuid('uploadAsset')->middleware('signed')->name('assets.download');
 
 Route::middleware(['auth:api', EnsureActiveAccount::class])->group(function (): void {
+    Route::post('assets/initiate', [AssetController::class, 'initiate'])->middleware('throttle:asset-uploads');
+    Route::get('assets', [AssetController::class, 'index']);
+    Route::get('assets/{uploadAsset}', [AssetController::class, 'show'])->whereUuid('uploadAsset');
+    Route::post('assets/{uploadAsset}/complete', [AssetController::class, 'complete'])->whereUuid('uploadAsset')->middleware('throttle:asset-operations');
+    Route::get('assets/{uploadAsset}/access', [AssetController::class, 'access'])->whereUuid('uploadAsset')->middleware('throttle:asset-operations');
+    Route::delete('assets/{uploadAsset}', [AssetController::class, 'destroy'])->whereUuid('uploadAsset')->middleware('throttle:asset-operations');
     Route::prefix('seller')->group(function (): void {
         Route::apiResource('products', SellerProductController::class)->except('destroy');
         Route::post('products/{product}/publish', [SellerProductController::class, 'publish']);

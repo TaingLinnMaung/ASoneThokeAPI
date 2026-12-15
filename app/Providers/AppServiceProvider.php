@@ -19,6 +19,9 @@ class AppServiceProvider extends ServiceProvider
     {
         Passport::personalAccessTokensExpireIn(CarbonInterval::day());
 
+        RateLimiter::for('asset-uploads', fn (Request $request) => Limit::perMinute(10)->by((string) $request->user()->id));
+        RateLimiter::for('asset-operations', fn (Request $request) => Limit::perMinute(60)->by((string) $request->user()->id));
+
         RateLimiter::for('api-login', function (Request $request): array {
             $email = $request->input('email');
             $email = is_string($email) ? Str::lower(trim($email)) : '';

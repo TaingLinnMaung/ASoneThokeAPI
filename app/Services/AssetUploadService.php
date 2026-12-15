@@ -9,6 +9,7 @@ use App\Models\Product;
 use App\Models\ProductAsset;
 use App\Models\SellerProfile;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Storage;
@@ -66,15 +67,20 @@ class AssetUploadService
                 }
                 $stored->uploaded_at = now();
                 $stored->save();
-                ValidateProductAsset::dispatch($asset->id)->afterCommit();
             });
+            Bus::dispatchNow(new ValidateProductAsset($asset->id));
         } catch (Throwable $exception) {
             ProductAsset::whereKey($asset->id)->where('status', AssetStatus::Pending)->update([
-                'status' => AssetStatus::Failed->value, 'failure_reason' => 'Upload or validation dispatch failed.',
+                'status' => AssetStatus::Failed->value, 'failure_reason' => 'Upload could not complete. Remove this upload and retry.',
             ]);
             throw $exception;
         }
 
-        return $asset->refresh();
+        $asset->refresh();
+        if ($asset->status === AssetStatus::Failed) {
+            throw ValidationException::withMessages(['file' => $asset->failure_reason]);
+        }
+
+        return $asset;
     }
 }

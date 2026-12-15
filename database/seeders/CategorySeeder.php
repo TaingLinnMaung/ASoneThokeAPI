@@ -9,11 +9,11 @@ class CategorySeeder extends Seeder
 {
     public function run(): void
     {
-        foreach ([['video', 'Video', true], ['file', 'File', true], ['game_item', 'Game item', false]] as [$code, $name, $enabled]) {
-            DB::table('categories')->insertOrIgnore([
-                'code' => $code, 'name' => $name, 'is_enabled' => $enabled,
+        foreach (['video' => 'Video', 'collection' => 'Collection', 'manga' => 'Manga'] as $code => $name) {
+            DB::table('categories')->upsert([
+                'code' => $code, 'name' => $name, 'is_enabled' => true,
                 'created_at' => now(), 'updated_at' => now(),
-            ]);
+            ], ['code'], ['name', 'is_enabled', 'updated_at']);
         }
     }
 }

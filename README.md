@@ -56,3 +56,61 @@ If you discover a security vulnerability within Laravel, please send an e-mail t
 ## License
 
 The Laravel framework is open-sourced software licensed under the [MIT license](https://opensource.org/licenses/MIT).
+
+## Marketplace asset foundation (Phases 0–1)
+
+Standalone private assets are now available alongside the existing product-bound PDF/video API. Existing Passport authentication, numeric product asset IDs, products, orders, and entitlements remain compatible. New standalone assets use UUIDs and are owner-only; linking these assets to products belongs to Phase 2. No existing data is backfilled or replaced. `UploadStatus` is separate from the legacy `AssetStatus` enum.
+
+### Setup
+
+```bash
+composer install
+php artisan migrate
+php artisan queue:work database --timeout=300 --tries=3
+php artisan schedule:work
+```
+
+Use PostgreSQL and a database queue. Update existing environments from `DB_QUEUE_RETRY_AFTER=210` to `360` or higher; it must exceed the longest worker timeout. Select `ASSET_DISK=local` for private local storage or `ASSET_DISK=b2` with the B2 settings in `.env.example`; existing R2 configuration remains supported. Local storage must persist and be shared with workers. Configure quotas from `.env.example`. PostgreSQL sessions now use UTC to match Laravel and prevent premature upload expiry on hosts using local time. Standalone library uploads complete synchronously with size, MIME, and image checks; they do not require ClamAV, ffprobe, or a queue worker to become ready. Product attachments also complete in the upload request with file-type and size checks, returning 201 with status ready; they do not require ClamAV, ffprobe, or a validation worker. Workers remain necessary for deletion and scheduled recovery. Queue failures can be inspected with `php artisan queue:failed`.
+
+Create separate private development/production R2 buckets with public access disabled and bucket-scoped credentials. Do not share these buckets with unrelated applications. Use the R2 S3 endpoint, not a public/custom domain. Configure CORS for the actual frontend origins, PUT/GET/HEAD, `Content-Type`, `Range`, and any additional headers returned by initiation; expose `ETag`, `Content-Length`, `Content-Range`, and `Accept-Ranges`. Add a lifecycle rule expiring `staging/` objects after one day as a cleanup backstop. Never apply that rule to `assets/`.
+
+Defaults: five pending/validating uploads per user; 2 GiB per-user and 10 GiB global reservations. The latter quotas cover the new standalone asset store, not existing legacy product uploads. Format limits are in `config/assets.php`: JPEG/PNG/WebP and TXT 5 MiB, PDF 50 MiB, MP3 30 MiB, ZIP 100 MiB, MP4 200 MiB. Standalone MP4 uploads are checked for file type, without codec inspection; playback depends on browser codec support. ZIP files are never extracted and are delivered as attachments. Uploads are not malware-scanned in this MVP flow. PDFs and TXT are attachments too. These quotas reserve declared bytes; untrusted direct PUTs can exceed a declaration before validation, so they are not a hard storage spending cap.
+
+### API example
+
+All new routes require an existing Passport bearer token. Set `API_BASE` to your API origin and `TOKEN` to a development token. Neither value belongs in source control.
+
+```bash
+curl -X POST "$API_BASE/api/assets/initiate" \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"filename":"notes.txt","mime_type":"text/plain","expected_size_bytes":12}'
+```
+
+The 201 response contains `data.id`, `data.status`, and `upload.url`, `upload.headers`, `upload.expires_at`. Upload the raw file bytes using PUT to `upload.url`, with every returned header. Do **not** forward the Passport token. Browser-managed Host and Content-Length headers are omitted from the response. The URL expires in 15 minutes.
+
+```bash
+# UPLOAD_URL and ASSET_ID come from the initiation response.
+curl -X PUT "$UPLOAD_URL" -H 'Content-Type: text/plain' --data-binary @notes.txt
+curl -X POST "$API_BASE/api/assets/$ASSET_ID/complete" -H "Authorization: Bearer $TOKEN"
+curl "$API_BASE/api/assets/$ASSET_ID" -H "Authorization: Bearer $TOKEN"
+curl "$API_BASE/api/assets/$ASSET_ID/access" -H "Authorization: Bearer $TOKEN"
+```
+
+Completion performs basic checks in the request and returns 200 with a ready asset. Duplicate completion returns the ready asset without repeating the work. Invalid content returns 422 and leaves the asset rejected. Storage failures return 503 and allow completion to be retried, including for existing validating uploads. Validation copies staging to a unique server-only final key, inspects that exact snapshot using bounded temporary disk space, and verifies bytes/MIME and image decoding without malware or video-codec scanning. Retries reuse the snapshot; changing staging cannot change published bytes. Final objects receive safe disposition/type/cache metadata. Access returns a 10-minute signed GET with `Cache-Control: no-store`; never persist or log signed URLs. Revocation/deletion cannot recall an already issued URL before expiry.
+
+`GET /api/assets` paginates owned metadata (20 per page). `DELETE /api/assets/{uuid}` accepts only ready assets and returns 202 with a deletion tombstone. Objects and reservations remain tracked until cleanup succeeds and the staging PUT has expired. `php artisan assets:cleanup` runs every 15 minutes: it expires abandoned uploads, retries interrupted validation/deletion, removes expired staging objects, and reconciles unreferenced objects older than 24 hours. Deletion and validation lock the asset row. Phase 2 attachment operations must acquire the same lock and prevent deletion of referenced assets.
+
+Expected errors: 401 unauthenticated, 403 inactive account, 404 foreign/missing asset, 409 illegal state/expired upload, 422 invalid input/quota, 429 rate limit, 503 signing/storage unavailable. Metadata responses never contain internal keys. The legacy `POST /api/assets/{numeric-id}/access` endpoint remains separate.
+
+### Verification
+
+```bash
+php artisan test --compact
+# Requires the isolated asone_marketplace_test database; never point tests at application data.
+php vendor/bin/pest --configuration phpunit.pgsql.xml --compact
+vendor/bin/pint --dirty --format agent
+```
+
+If SQLite extensions are installed but disabled in the CLI configuration, use `php -d extension=pdo_sqlite -d extension=sqlite3 vendor/bin/pest --compact`. PostgreSQL tests cover real row-lock contention; SQLite cannot verify it. Signing tests use the actual S3 SDK with dummy credentials and storage tests use local fakes. Real B2/R2 PUT/GET, bucket CORS and browser MP4 range seeking/expiry still require deployment-environment verification with a private development bucket.
+
+References: [Laravel filesystem](https://laravel.com/docs/13.x/filesystem), [R2 presigned URLs](https://developers.cloudflare.com/r2/api/s3/presigned-urls/), [R2 CORS](https://developers.cloudflare.com/r2/buckets/cors/).

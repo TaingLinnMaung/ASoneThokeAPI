@@ -1,5 +1,7 @@
 <?php
 
+use App\Enums\UploadStatus;
+use App\Models\Asset;
 use App\Models\Product;
 use App\Models\ProductAsset;
 use App\Models\SellerProfile;
@@ -102,4 +104,36 @@ it('reserves seller storage quota atomically across simultaneous uploads', funct
     } finally {
         File::deleteDirectory($directory);
     }
+});
+
+it('serializes standalone asset quota reservations for the same and different users', function (bool $sameUser) {
+    if (DB::getDriverName() !== 'pgsql') {
+        $this->markTestSkipped('Requires PostgreSQL row locks and separate processes.');
+    }
+    $user = User::factory()->create();
+    $other = $sameUser ? $user : User::factory()->create();
+    $input = ['operation' => 'initiate-asset', 'user_id' => $user->id, 'quota' => 12];
+
+    $results = runConcurrentMarketplaceRequests($input, [...$input, 'user_id' => $other->id],
+        fn () => DB::table('asset_upload_locks')->where('id', 1)->lockForUpdate()->firstOrFail());
+
+    $statuses = array_column($results, 'status');
+    sort($statuses);
+    expect($statuses)->toBe([201, 422]);
+    $this->assertDatabaseCount('assets', 1);
+})->with([true, false]);
+
+it('queues validation only once for simultaneous asset completion requests', function () {
+    if (DB::getDriverName() !== 'pgsql') {
+        $this->markTestSkipped('Requires PostgreSQL row locks and separate processes.');
+    }
+    $asset = Asset::factory()->create();
+    $input = ['operation' => 'complete-asset', 'user_id' => $asset->user_id, 'asset_id' => $asset->id];
+
+    $results = runConcurrentMarketplaceRequests($input, $input,
+        fn () => Asset::whereKey($asset->id)->lockForUpdate()->firstOrFail());
+
+    expect(array_column($results, 'status'))->toBe([202, 202]);
+    $this->assertDatabaseCount('jobs', 1);
+    expect($asset->fresh()->status)->toBe(UploadStatus::Validating);
 });

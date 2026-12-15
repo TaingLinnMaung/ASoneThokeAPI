@@ -14,19 +14,26 @@ use Laravel\Passport\Passport;
 
 uses(RefreshDatabase::class);
 
-it('stores a private pending upload and queues validation without exposing its location', function () {
+it('returns a ready private upload without a queue worker or external scanner', function (string $kind, string $filename, string $contents) {
     Storage::fake('marketplace');
     Queue::fake([ValidateProductAsset::class]);
+    Process::fake();
+    Process::preventStrayProcesses();
     $product = Product::factory()->create();
     Passport::actingAs($product->sellerProfile->user);
     $this->postJson('/api/seller/products/'.$product->id.'/assets', [
-        'title' => 'Chapter', 'kind' => 'file', 'file' => UploadedFile::fake()->createWithContent('chapter.pdf', "%PDF-1.4\n%%EOF"),
-    ])->assertAccepted()->assertJsonPath('data.status', 'pending')->assertJsonMissingPath('data.storage_key');
+        'title' => 'Chapter', 'kind' => $kind, 'file' => UploadedFile::fake()->createWithContent($filename, $contents)
+            ->mimeType($kind === 'video' ? 'video/mp4' : 'application/pdf'),
+    ])->assertCreated()->assertJsonPath('data.status', 'ready')->assertJsonMissingPath('data.storage_key');
     $asset = ProductAsset::sole();
     Storage::disk('marketplace')->assertExists($asset->storage_key);
-    Queue::assertPushed(ValidateProductAsset::class, fn ($job) => $job->assetId === $asset->id);
+    Queue::assertNothingPushed();
+    Process::assertNothingRan();
     expect($asset->uploaded_at)->not->toBeNull();
-});
+})->with([
+    ['file', 'chapter.pdf', "%PDF-1.4\n%%EOF"],
+    ['video', 'lesson.mp4', hex2bin('00000018667479706d703432000000006d70343269736f6d')],
+]);
 
 it('rejects spoofed files unsupported extensions oversize uploads and quota exhaustion', function (string $case) {
     Storage::fake('marketplace');
@@ -50,7 +57,7 @@ it('rejects spoofed files unsupported extensions oversize uploads and quota exha
     Queue::assertNothingPushed();
 })->with(['spoof', 'extension', 'size', 'quota']);
 
-it('marks clean scanned PDFs ready and infected uploads failed', function (int $exit, string $status) {
+it('makes existing pending PDFs ready without requiring a scanner', function (int $exit, string $status) {
     Storage::fake('marketplace');
     Process::preventStrayProcesses();
     Process::fake(["'clamscan' *" => Process::result(exitCode: $exit)]);
@@ -59,25 +66,29 @@ it('marks clean scanned PDFs ready and infected uploads failed', function (int $
     Storage::disk('marketplace')->put($asset->storage_key, $contents);
     (new ValidateProductAsset($asset->id))->handle(app(AssetInspector::class));
     expect($asset->fresh()->status->value)->toBe($status);
-    Process::assertRan(fn ($process) => $process->command[0] === 'clamscan');
-})->with([[0, 'ready'], [1, 'failed']]);
+    Process::assertNothingRan();
+})->with([[0, 'ready'], [2, 'ready']]);
 
-it('keeps uploads inaccessible when scanning is unavailable and marks terminal failures', function () {
+it('keeps uploads inaccessible when storage is unavailable and marks terminal failures', function () {
     Storage::fake('marketplace');
     Process::preventStrayProcesses();
-    Process::fake(["'clamscan' *" => Process::result(exitCode: 2)]);
+    Process::fake();
     $contents = "%PDF-1.4\n%%EOF";
     $asset = ProductAsset::factory()->create(['size_bytes' => strlen($contents), 'uploaded_at' => now()]);
     Storage::disk('marketplace')->put($asset->storage_key, $contents);
+    $disk = Storage::disk('marketplace');
+    $failingDisk = Mockery::mock($disk);
+    $failingDisk->shouldReceive('exists')->once()->andThrow(new RuntimeException('Storage unavailable'));
+    Storage::set('marketplace', $failingDisk);
     $job = new ValidateProductAsset($asset->id);
     expect(fn () => $job->handle(app(AssetInspector::class)))->toThrow(RuntimeException::class);
     expect($asset->fresh()->status)->toBe(AssetStatus::Pending);
     $job->failed(new RuntimeException('Unavailable'));
     expect($asset->fresh()->status)->toBe(AssetStatus::Failed);
-    Process::assertRan(fn ($process) => $process->command[0] === 'clamscan');
+    Process::assertNothingRan();
 });
 
-it('rejects incompatible video codecs and accepts H264 AAC', function (string $video, string $audio, string $status) {
+it('accepts MP4 content without invoking codec inspection', function (string $video, string $audio, string $status) {
     Storage::fake('marketplace');
     Process::preventStrayProcesses();
     Process::fake([
@@ -91,8 +102,8 @@ it('rejects incompatible video codecs and accepts H264 AAC', function (string $v
     Storage::disk('marketplace')->put($asset->storage_key, $contents);
     (new ValidateProductAsset($asset->id))->handle(app(AssetInspector::class));
     expect($asset->fresh()->status->value)->toBe($status);
-    Process::assertRan(fn ($process) => $process->command[0] === 'ffprobe');
-})->with([['h264', 'aac', 'ready'], ['hevc', 'aac', 'failed'], ['h264', 'mp3', 'failed']]);
+    Process::assertNothingRan();
+})->with([['h264', 'aac', 'ready'], ['hevc', 'aac', 'ready'], ['h264', 'mp3', 'ready']]);
 
 it('protects nested assets and prevents deletion or replacement of published content', function () {
     Storage::fake('marketplace');
@@ -128,7 +139,7 @@ it('cleans abandoned and orphaned files while preserving ready and recent assets
     Storage::disk('marketplace')->assertExists($recent->storage_key);
 });
 
-it('does not rescan ready assets or resurrect deleted uploads on retries', function () {
+it('does not reprocess ready assets or resurrect deleted uploads on retries', function () {
     Process::preventStrayProcesses();
     Process::fake();
     $asset = ProductAsset::factory()->ready()->create();
@@ -139,7 +150,7 @@ it('does not rescan ready assets or resurrect deleted uploads on retries', funct
     $this->assertModelMissing($asset);
 });
 
-it('rejects missing or changed file contents before scanning', function (bool $missing) {
+it('rejects missing or changed file contents during basic checks', function (bool $missing) {
     Storage::fake('marketplace');
     Process::preventStrayProcesses();
     Process::fake();

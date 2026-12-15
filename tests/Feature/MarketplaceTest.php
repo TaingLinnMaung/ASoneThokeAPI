@@ -25,8 +25,11 @@ it('seeds fixed categories idempotently and keeps disabled categories private', 
     $this->seed(CategorySeeder::class);
     $this->seed(CategorySeeder::class);
     $this->assertDatabaseCount('categories', 3);
-    $this->getJson('/api/categories')->assertOk()->assertJsonCount(2, 'data');
-    $this->assertDatabaseHas('categories', ['code' => 'game_item', 'is_enabled' => false]);
+    Category::factory()->create(['code' => 'disabled-category', 'is_enabled' => false]);
+    $this->getJson('/api/categories')->assertOk()->assertJsonCount(3, 'data')
+        ->assertJsonFragment(['code' => 'video', 'name' => 'Video'])
+        ->assertJsonFragment(['code' => 'collection', 'name' => 'Collection'])
+        ->assertJsonFragment(['code' => 'manga', 'name' => 'Manga']);
 });
 
 it('completes seller approval publication checkout and library access', function () {

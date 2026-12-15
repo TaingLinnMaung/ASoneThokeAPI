@@ -38,6 +38,11 @@ class User extends Authenticatable implements OAuthenticatable
         return $this->hasMany(Order::class, 'buyer_id');
     }
 
+    public function assets(): HasMany
+    {
+        return $this->hasMany(Asset::class);
+    }
+
     public function productAccesses(): HasMany
     {
         return $this->hasMany(ProductAccess::class);
