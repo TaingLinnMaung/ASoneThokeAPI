@@ -1,6 +1,7 @@
 <?php
 
 use App\Models\Asset;
+use App\Models\Order;
 use App\Models\Product;
 use App\Models\User;
 use App\Services\AssetUploadService;
@@ -40,8 +41,16 @@ try {
         ]);
         echo json_encode(['status' => 201, 'asset_id' => $result['asset']->id]);
     } elseif ($input['operation'] === 'complete-asset') {
+        config(['filesystems.disks.local.root' => $input['storage']]);
         $asset = app(App\Services\Assets\AssetUploadService::class)->complete(Asset::findOrFail($input['asset_id']));
-        echo json_encode(['status' => 202, 'asset_id' => $asset->id]);
+        echo json_encode(['asset_id' => $asset->id, 'asset_status' => $asset->status->value]);
+    } elseif (in_array($input['operation'], ['approve', 'reject'], true)) {
+        $order = Order::findOrFail($input['order_id']);
+        $service = app(CheckoutService::class);
+        $decided = $input['operation'] === 'approve'
+            ? $service->approve($user, $order)
+            : $service->reject($user, $order);
+        echo json_encode(['status' => 200, 'decision' => $decided->status->value]);
     } elseif ($input['operation'] === 'checkout') {
         $result = app(CheckoutService::class)->checkout($user, $input['product_id'], $input['key']);
         echo json_encode(['status' => $result['created'] ? 201 : 200, 'order_id' => $result['order']->id]);
@@ -51,12 +60,12 @@ try {
         config(['marketplace.seller_quota_bytes' => $input['quota'], 'filesystems.disks.marketplace.root' => $input['storage']]);
         $file = new UploadedFile($input['file'], 'chapter.pdf', 'application/pdf', null, true);
         $asset = app(AssetUploadService::class)->upload(Product::findOrFail($input['product_id']), $file, ['title' => 'Chapter', 'kind' => 'file']);
-        echo json_encode(['status' => 202, 'asset_id' => $asset->id]);
+        echo json_encode(['asset_id' => $asset->id, 'asset_status' => $asset->status->value]);
     }
 } catch (HttpResponseException $exception) {
     echo json_encode(['status' => $exception->getResponse()->getStatusCode()]);
 } catch (HttpExceptionInterface $exception) {
     echo json_encode(['status' => $exception->getStatusCode()]);
 } catch (ValidationException $exception) {
-    echo json_encode(['status' => 422]);
+    echo json_encode(['status' => $exception->status, 'message' => $exception->getMessage()]);
 }

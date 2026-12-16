@@ -2,10 +2,10 @@
 
 namespace App\Http\Controllers;
 
-use App\Enums\AssetKind;
 use App\Models\ProductAsset;
 use App\Models\User;
 use App\Policies\ProductAssetPolicy;
+use App\Services\ProductFileFormats;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -24,9 +24,13 @@ class AssetAccessController extends Controller
         abort_unless($policy->view($user, $asset), 403, 'Content access is not permitted.');
         $expires = now()->addMinutes(config('marketplace.url_lifetime_minutes'));
 
-        return response()->json(['url' => URL::temporarySignedRoute('assets.deliver', $expires, [
-            'asset' => $asset->id, 'viewer' => $user?->id ?? 0,
-        ]), 'expires_at' => $expires->toIso8601String()])->header('Cache-Control', 'no-store');
+        $parameters = ['asset' => $asset->id, 'viewer' => $user?->id ?? 0];
+
+        return response()->json([
+            'url' => URL::temporarySignedRoute('assets.deliver', $expires, $parameters),
+            'download_url' => URL::temporarySignedRoute('assets.deliver', $expires, $parameters + ['download' => 1]),
+            'expires_at' => $expires->toIso8601String(),
+        ])->header('Cache-Control', 'no-store');
     }
 
     public function show(Request $request, ProductAsset $asset, ProductAssetPolicy $policy): BinaryFileResponse
@@ -38,13 +42,19 @@ class AssetAccessController extends Controller
         abort_unless($policy->view($user, $asset), 403, 'Content access is not permitted.');
         $disk = Storage::disk($asset->storage_disk);
         abort_unless($disk->exists($asset->storage_key), 404);
-        $extension = $asset->kind === AssetKind::Video ? '.mp4' : '.pdf';
+        $format = ProductFileFormats::all()[$asset->mime_type] ?? null;
+        abort_unless($format, 404);
+        $extension = pathinfo($asset->storage_key, PATHINFO_EXTENSION);
+        if (! in_array($extension, $format['extensions'], true)) {
+            $extension = $format['extensions'][0];
+        }
+        $inline = ! $request->boolean('download') && in_array($format['type'], ['video', 'audio', 'image'], true);
         $response = response()->file($disk->path($asset->storage_key), [
             'Content-Type' => $asset->mime_type, 'Cache-Control' => 'private, no-store',
             'X-Content-Type-Options' => 'nosniff', 'Referrer-Policy' => 'no-referrer',
         ]);
-        $response->setContentDisposition($asset->kind === AssetKind::Video
-            ? ResponseHeaderBag::DISPOSITION_INLINE : ResponseHeaderBag::DISPOSITION_ATTACHMENT, 'asset-'.$asset->id.$extension);
+        $response->setContentDisposition($inline
+            ? ResponseHeaderBag::DISPOSITION_INLINE : ResponseHeaderBag::DISPOSITION_ATTACHMENT, 'asset-'.$asset->id.'.'.$extension);
 
         return $response;
     }

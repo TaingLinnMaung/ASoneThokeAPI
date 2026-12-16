@@ -1,11 +1,13 @@
 <?php
 
+use App\Enums\AssetStatus;
 use App\Enums\UploadStatus;
 use App\Models\Asset;
 use App\Models\Product;
 use App\Models\ProductAsset;
 use App\Models\SellerProfile;
 use App\Models\User;
+use App\Services\CheckoutService;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
@@ -14,7 +16,7 @@ use Symfony\Component\Process\Process;
 
 uses(DatabaseMigrations::class);
 
-/** @return list<array<string, int>> */
+/** @return list<array<string, int|string>> */
 function runConcurrentMarketplaceRequests(array $first, array $second, Closure $lock): array
 {
     $workers = [];
@@ -77,7 +79,8 @@ it('serializes simultaneous checkouts with same or different keys', function (bo
     sort($statuses);
     expect($statuses)->toBe($sameKey ? [200, 201] : [201, 409]);
     $this->assertDatabaseCount('orders', 1);
-    $this->assertDatabaseCount('product_accesses', 1);
+    $this->assertDatabaseHas('orders', ['status' => 'pending', 'paid_at' => null]);
+    $this->assertDatabaseEmpty('product_accesses');
     $this->assertDatabaseCount('marketplace_audits', 1);
 })->with([true, false]);
 
@@ -89,18 +92,21 @@ it('reserves seller storage quota atomically across simultaneous uploads', funct
     $directory = sys_get_temp_dir().'/marketplace-concurrency-'.Str::uuid();
     File::makeDirectory($directory);
     $contents = "%PDF-1.4\n%%EOF";
-    File::put($directory.'/source.pdf', $contents);
     try {
+        File::put($directory.'/source.pdf', $contents);
         $input = ['operation' => 'upload', 'user_id' => $product->sellerProfile->user_id,
             'product_id' => $product->id, 'file' => $directory.'/source.pdf', 'storage' => $directory.'/private', 'quota' => strlen($contents)];
         $results = runConcurrentMarketplaceRequests($input, $input,
             fn () => SellerProfile::whereKey($product->seller_profile_id)->lockForUpdate()->firstOrFail());
-        $statuses = array_column($results, 'status');
-        sort($statuses);
-        expect($statuses)->toBe([202, 422]);
+        $asset = ProductAsset::sole();
+        expect($results)->toContain(
+            ['asset_id' => $asset->id, 'asset_status' => 'ready'],
+            ['status' => 422, 'message' => 'Upload exceeds the file limit or seller storage quota.'],
+        );
+        expect($asset->status)->toBe(AssetStatus::Ready);
+        expect(File::get($directory.'/private/'.$asset->storage_key))->toBe($contents);
         expect((int) ProductAsset::sum('size_bytes'))->toBe(strlen($contents));
-        $this->assertDatabaseCount('product_assets', 1);
-        $this->assertDatabaseCount('jobs', 1);
+        $this->assertDatabaseCount('jobs', 0);
     } finally {
         File::deleteDirectory($directory);
     }
@@ -123,17 +129,59 @@ it('serializes standalone asset quota reservations for the same and different us
     $this->assertDatabaseCount('assets', 1);
 })->with([true, false]);
 
-it('queues validation only once for simultaneous asset completion requests', function () {
+it('returns the same ready asset for simultaneous completion requests', function () {
     if (DB::getDriverName() !== 'pgsql') {
         $this->markTestSkipped('Requires PostgreSQL row locks and separate processes.');
     }
-    $asset = Asset::factory()->create();
-    $input = ['operation' => 'complete-asset', 'user_id' => $asset->user_id, 'asset_id' => $asset->id];
+    $contents = 'Hello world!';
+    $asset = Asset::factory()->create(['disk' => 'local', 'expected_size_bytes' => strlen($contents)]);
+    $directory = sys_get_temp_dir().'/marketplace-concurrency-'.Str::uuid();
+    File::makeDirectory($directory);
+    try {
+        File::ensureDirectoryExists(dirname($directory.'/'.$asset->staging_key));
+        File::put($directory.'/'.$asset->staging_key, $contents);
+        $input = ['operation' => 'complete-asset', 'user_id' => $asset->user_id,
+            'asset_id' => $asset->id, 'storage' => $directory];
 
-    $results = runConcurrentMarketplaceRequests($input, $input,
-        fn () => Asset::whereKey($asset->id)->lockForUpdate()->firstOrFail());
+        $results = runConcurrentMarketplaceRequests($input, $input,
+            fn () => Asset::whereKey($asset->id)->lockForUpdate()->firstOrFail());
 
-    expect(array_column($results, 'status'))->toBe([202, 202]);
-    $this->assertDatabaseCount('jobs', 1);
-    expect($asset->fresh()->status)->toBe(UploadStatus::Validating);
+        $expected = ['asset_id' => $asset->id, 'asset_status' => 'ready'];
+        expect($results)->toBe([$expected, $expected]);
+        $asset->refresh();
+        expect($asset->status)->toBe(UploadStatus::Ready);
+        expect($asset->size_bytes)->toBe(strlen($contents));
+        expect(File::get($directory.'/'.$asset->object_key))->toBe($contents);
+        $this->assertDatabaseCount('assets', 1);
+        $this->assertDatabaseCount('jobs', 0);
+    } finally {
+        File::deleteDirectory($directory);
+    }
 });
+
+it('commits one seller decision under concurrent requests', function (string $second) {
+    if (DB::getDriverName() !== 'pgsql') {
+        $this->markTestSkipped('Requires PostgreSQL row locks and separate processes.');
+    }
+    $buyer = User::factory()->create();
+    $product = Product::factory()->published()->create();
+    $order = app(CheckoutService::class)->checkout($buyer, $product->id, (string) Str::uuid())['order'];
+    $input = ['operation' => 'approve', 'user_id' => $product->sellerProfile->user_id, 'order_id' => $order->id];
+
+    $results = runConcurrentMarketplaceRequests($input, [...$input, 'operation' => $second],
+        fn () => User::whereKey($buyer->id)->lockForUpdate()->firstOrFail());
+    $statuses = array_column($results, 'status');
+    sort($statuses);
+    expect($statuses)->toBe([200, 409]);
+    $decision = array_column($results, 'decision')[0];
+    expect($order->fresh()->status->value)->toBe($decision);
+    $this->assertDatabaseCount('marketplace_audits', 2);
+    if ($decision === 'paid') {
+        $this->assertDatabaseHas('product_accesses', ['order_id' => $order->id, 'revoked_at' => null]);
+        $this->assertDatabaseHas('marketplace_audits', ['order_id' => $order->id, 'action' => 'access.granted']);
+    } else {
+        expect($second)->toBe('reject');
+        $this->assertDatabaseEmpty('product_accesses');
+        $this->assertDatabaseHas('marketplace_audits', ['order_id' => $order->id, 'action' => 'order.rejected']);
+    }
+})->with(['approve', 'reject']);

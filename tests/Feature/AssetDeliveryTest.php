@@ -21,7 +21,8 @@ it('delivers private PDFs only to entitled viewers and never leaks storage keys'
     $buyer = User::factory()->create();
     Passport::actingAs($buyer);
     $this->postJson('/api/assets/'.$asset->id.'/access')->assertForbidden();
-    app(CheckoutService::class)->checkout($buyer, $asset->product_id, (string) Str::uuid());
+    $pending = app(CheckoutService::class)->checkout($buyer, $asset->product_id, (string) Str::uuid())['order'];
+    app(CheckoutService::class)->approve($asset->product->sellerProfile->user, $pending);
     $url = $this->postJson('/api/assets/'.$asset->id.'/access')->assertOk()->json('url');
     expect($url)->not->toContain($asset->storage_key);
     $this->get($url)->assertOk()->assertDownload('asset-'.$asset->id.'.pdf')->assertHeader('X-Content-Type-Options', 'nosniff');
@@ -36,7 +37,8 @@ it('rechecks entitlement account and takedown state on previously issued links',
     $asset->product->forceFill(['status' => 'published'])->save();
     Storage::disk('marketplace')->put($asset->storage_key, '%PDF-1.4 test');
     $buyer = User::factory()->create();
-    app(CheckoutService::class)->checkout($buyer, $asset->product_id, (string) Str::uuid());
+    $pending = app(CheckoutService::class)->checkout($buyer, $asset->product_id, (string) Str::uuid())['order'];
+    app(CheckoutService::class)->approve($asset->product->sellerProfile->user, $pending);
     Passport::actingAs($buyer);
     $url = $this->postJson('/api/assets/'.$asset->id.'/access')->assertOk()->json('url');
     match ($change) {
@@ -53,7 +55,8 @@ it('keeps paid access after archive category disablement and seller suspension',
     $asset->product->forceFill(['status' => 'published'])->save();
     Storage::disk('marketplace')->put($asset->storage_key, '%PDF-1.4 test');
     $buyer = User::factory()->create();
-    app(CheckoutService::class)->checkout($buyer, $asset->product_id, (string) Str::uuid());
+    $pending = app(CheckoutService::class)->checkout($buyer, $asset->product_id, (string) Str::uuid())['order'];
+    app(CheckoutService::class)->approve($asset->product->sellerProfile->user, $pending);
     match ($change) {
         'archived' => $asset->product->forceFill(['status' => 'archived'])->save(),
         'category' => $asset->product->category->update(['is_enabled' => false]),

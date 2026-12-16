@@ -4,12 +4,15 @@ use App\Enums\AssetStatus;
 use App\Jobs\ValidateProductAsset;
 use App\Models\Product;
 use App\Models\ProductAsset;
+use App\Models\User;
 use App\Services\AssetInspector;
+use App\Services\CheckoutService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Process;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 use Laravel\Passport\Passport;
 
 uses(RefreshDatabase::class);
@@ -162,3 +165,76 @@ it('rejects missing or changed file contents during basic checks', function (boo
     expect($asset->fresh()->status)->toBe(AssetStatus::Failed);
     Process::assertNothingRan();
 })->with([true, false]);
+
+it('returns 401 for unauthenticated upload rules', function () {
+    $this->getJson('/api/upload-rules')->assertUnauthorized();
+});
+
+it('publishes configured product limits separately from library limits', function () {
+    Passport::actingAs(Product::factory()->create()->sellerProfile->user);
+    config(['marketplace.file_max_bytes' => 1234, 'marketplace.image_max_bytes' => 456]);
+    $this->getJson('/api/upload-rules')->assertOk()
+        ->assertJsonPath('data.product.application/pdf.max_bytes', 1234)
+        ->assertJsonPath('data.product.image/png.max_bytes', 456)
+        ->assertJsonPath('data.standalone.application/pdf.max_bytes', 52428800)
+        ->assertJsonMissingPath('data.product.text/plain')
+        ->assertJsonMissingPath('data.standalone.disk');
+});
+
+it('stores and delivers product attachments to the owner and entitled buyer', function (string $extension, string $mime) {
+    Storage::fake('marketplace');
+    $product = Product::factory()->create(['price_mmk' => 0]);
+    Passport::actingAs($product->sellerProfile->user);
+    $file = match ($extension) {
+        'mp3' => UploadedFile::fake()->createWithContent('sound.MP3', str_repeat(hex2bin('fffb9064').str_repeat(chr(0), 413), 5)),
+        'zip' => UploadedFile::fake()->createWithContent('notes.zip', base64_decode('UEsDBBQAAAAAAFV3kF2CidH3BQAAAAUAAAAJAAAAbm90ZXMudHh0SGVsbG9QSwECFAMUAAAAAABVd5BdgonR9wUAAAAFAAAACQAAAAAAAAAAAAAAgAEAAAAAbm90ZXMudHh0UEsFBgAAAAABAAEANwAAACwAAAAAAA==')),
+        default => UploadedFile::fake()->image('picture.'.$extension, 4, 4),
+    };
+    config(['marketplace.image_max_bytes' => $file->getSize()]);
+    $this->postJson("/api/seller/products/{$product->id}/assets", [
+        'title' => 'Bonus', 'kind' => 'file', 'file' => $file,
+    ])->assertCreated()->assertJsonPath('data.status', 'ready')->assertJsonPath('data.mime_type', $mime);
+    $asset = ProductAsset::sole();
+    expect($asset->storage_key)->toEndWith('.'.$extension);
+    expect(Storage::disk('marketplace')->get($asset->storage_key))->toBe($file->getContent());
+    $access = "/api/assets/{$asset->id}/access";
+    $links = $this->postJson($access)->assertOk()->json();
+    $filename = "asset-{$asset->id}.{$extension}";
+    $disposition = $extension === 'zip' ? 'attachment' : 'inline';
+    $this->get($links['url'])->assertOk()->assertHeader('Content-Type', $mime)
+        ->assertHeader('Content-Disposition', "$disposition; filename=$filename");
+    $this->get($links['download_url'])->assertOk()->assertDownload($filename);
+    $product->forceFill(['status' => 'published'])->save();
+    $buyer = User::factory()->create();
+    Passport::actingAs($buyer);
+    $this->postJson($access)->assertForbidden();
+    $pending = app(CheckoutService::class)->checkout($buyer, $product->id, (string) Str::uuid())['order'];
+    app(CheckoutService::class)->approve($product->sellerProfile->user, $pending);
+    $url = $this->postJson($access)->assertOk()->json('download_url');
+    $this->get($url)->assertOk()->assertDownload($filename);
+})->with([
+    ['jpg', 'image/jpeg'], ['jpeg', 'image/jpeg'], ['png', 'image/png'],
+    ['webp', 'image/webp'], ['mp3', 'audio/mpeg'], ['zip', 'application/zip'],
+]);
+
+it('returns 422 before storing invalid product attachments', function (string $filename, string $kind) {
+    Storage::fake('marketplace');
+    $product = Product::factory()->create();
+    Passport::actingAs($product->sellerProfile->user);
+    $file = match ($filename) {
+        'empty.zip' => UploadedFile::fake()->createWithContent($filename, ''),
+        'oversize.png', 'wrong.png' => UploadedFile::fake()->image($filename),
+        default => UploadedFile::fake()->createWithContent($filename, "%PDF-1.4\n%%EOF"),
+    };
+    if ($filename === 'oversize.png') {
+        config(['marketplace.image_max_bytes' => $file->getSize() - 1]);
+    }
+    $this->postJson("/api/seller/products/{$product->id}/assets", [
+        'title' => 'Bonus', 'kind' => $kind, 'file' => $file,
+    ])->assertUnprocessable()->assertJsonValidationErrors('file');
+    $this->assertDatabaseEmpty('product_assets');
+    expect(Storage::disk('marketplace')->allFiles())->toBeEmpty();
+})->with([
+    ['empty.zip', 'file'], ['oversize.png', 'file'], ['wrong.png', 'video'],
+    ['fake.mp3', 'file'], ['fake.jpg', 'file'], ['fake.zip', 'file'], ['fake.svg', 'file'],
+]);

@@ -21,27 +21,23 @@ class AssetUploadService
 {
     public function upload(Product $product, UploadedFile $file, array $attributes): ProductAsset
     {
-        $asset = DB::transaction(function () use ($product, $file, $attributes): ProductAsset {
+        $kind = AssetKind::from($attributes['kind']);
+        $mime = ProductFileFormats::validate($file, $kind);
+        $asset = DB::transaction(function () use ($product, $file, $attributes, $kind, $mime): ProductAsset {
             SellerProfile::whereKey($product->seller_profile_id)->lockForUpdate()->firstOrFail();
             $product = Product::lockForUpdate()->findOrFail($product->id);
             Gate::authorize('update', $product);
             $size = $file->getSize();
-            $kind = AssetKind::from($attributes['kind']);
-            $expectedMime = $kind === AssetKind::Video ? 'video/mp4' : 'application/pdf';
-            if ((new \finfo(FILEINFO_MIME_TYPE))->file($file->getRealPath()) !== $expectedMime) {
-                throw ValidationException::withMessages(['file' => 'File contents do not match the selected format.']);
-            }
-            $limit = config($kind === AssetKind::Video ? 'marketplace.video_max_bytes' : 'marketplace.file_max_bytes');
             $used = ProductAsset::whereHas('product', fn ($query) => $query->where('seller_profile_id', $product->seller_profile_id))->sum('size_bytes');
-            if ($size > $limit || $used + $size > config('marketplace.seller_quota_bytes')) {
+            if ($used + $size > config('marketplace.seller_quota_bytes')) {
                 throw ValidationException::withMessages(['file' => 'Upload exceeds the file limit or seller storage quota.']);
             }
             $asset = new ProductAsset;
             $asset->forceFill([
                 'product_id' => $product->id, 'title' => $attributes['title'], 'kind' => $kind,
                 'storage_disk' => config('marketplace.disk'),
-                'storage_key' => 'assets/'.Str::uuid().($kind === AssetKind::Video ? '.mp4' : '.pdf'),
-                'mime_type' => $kind === AssetKind::Video ? 'video/mp4' : 'application/pdf',
+                'storage_key' => 'assets/'.Str::uuid().'.'.strtolower($file->getClientOriginalExtension()),
+                'mime_type' => $mime,
                 'size_bytes' => $size, 'sort_order' => $attributes['sort_order'] ?? 0,
                 'is_preview' => $attributes['is_preview'] ?? false, 'status' => AssetStatus::Pending,
             ])->save();

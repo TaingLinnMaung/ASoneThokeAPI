@@ -47,6 +47,10 @@
             "npm install --ignore-scripts",
             "npm run build"
         ],
+        "serve:uploads": [
+            "Composer\\Config::disableProcessTimeout",
+            "@php -d upload_max_filesize=250M -d post_max_size=260M -S 127.0.0.1:8000 -t public public/index.php"
+        ],
         "dev": [
             "Composer\\Config::disableProcessTimeout",
             "@php artisan dev"

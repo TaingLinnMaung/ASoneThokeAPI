@@ -2,7 +2,6 @@
 
 namespace App\Services;
 
-use App\Enums\AssetKind;
 use App\Models\ProductAsset;
 use Illuminate\Support\Facades\Storage;
 
@@ -16,9 +15,7 @@ class AssetInspector
             return 'Uploaded file is missing.';
         }
         $path = $disk->path($asset->storage_key);
-        $mime = (new \finfo(FILEINFO_MIME_TYPE))->file($path);
-        $expected = $asset->kind === AssetKind::Video ? 'video/mp4' : 'application/pdf';
-        if ($mime !== $expected || $disk->size($asset->storage_key) !== $asset->size_bytes) {
+        if (! ProductFileFormats::matches($path, $asset->mime_type, $asset->kind) || $disk->size($asset->storage_key) !== $asset->size_bytes) {
             return 'File contents do not match the declared format or size.';
         }
 

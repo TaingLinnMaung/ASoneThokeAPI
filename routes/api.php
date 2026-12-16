@@ -9,8 +9,10 @@ use App\Http\Controllers\LibraryController;
 use App\Http\Controllers\MarketplaceAdminController;
 use App\Http\Controllers\OrderController;
 use App\Http\Controllers\ProductAssetController;
+use App\Http\Controllers\SellerOrderController;
 use App\Http\Controllers\SellerProductController;
 use App\Http\Controllers\SellerProfileController;
+use App\Http\Controllers\UploadRulesController;
 use App\Http\Controllers\UserRoleController;
 use App\Http\Middleware\EnsureActiveAccount;
 use Illuminate\Support\Facades\Route;
@@ -50,6 +52,7 @@ Route::get('assets/{uploadAsset}/download', [AssetController::class, 'download']
     ->whereUuid('uploadAsset')->middleware('signed')->name('assets.download');
 
 Route::middleware(['auth:api', EnsureActiveAccount::class])->group(function (): void {
+    Route::get('upload-rules', UploadRulesController::class);
     Route::post('assets/initiate', [AssetController::class, 'initiate'])->middleware('throttle:asset-uploads');
     Route::get('assets', [AssetController::class, 'index']);
     Route::get('assets/{uploadAsset}', [AssetController::class, 'show'])->whereUuid('uploadAsset');
@@ -57,6 +60,10 @@ Route::middleware(['auth:api', EnsureActiveAccount::class])->group(function (): 
     Route::get('assets/{uploadAsset}/access', [AssetController::class, 'access'])->whereUuid('uploadAsset')->middleware('throttle:asset-operations');
     Route::delete('assets/{uploadAsset}', [AssetController::class, 'destroy'])->whereUuid('uploadAsset')->middleware('throttle:asset-operations');
     Route::prefix('seller')->group(function (): void {
+        Route::get('orders', [SellerOrderController::class, 'index']);
+        Route::get('orders/{order}', [SellerOrderController::class, 'show']);
+        Route::post('orders/{order}/approve', [SellerOrderController::class, 'approve']);
+        Route::post('orders/{order}/reject', [SellerOrderController::class, 'reject']);
         Route::apiResource('products', SellerProductController::class)->except('destroy');
         Route::post('products/{product}/publish', [SellerProductController::class, 'publish']);
         Route::post('products/{product}/archive', [SellerProductController::class, 'archive']);

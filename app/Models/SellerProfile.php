@@ -9,6 +9,7 @@ use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasManyThrough;
 use Illuminate\Support\Str;
 
 #[Fillable(['shop_name', 'description'])]
@@ -39,6 +40,12 @@ class SellerProfile extends Model
     public function products(): HasMany
     {
         return $this->hasMany(Product::class);
+    }
+
+    /** @return HasManyThrough<Order, Product, $this> */
+    public function orders(): HasManyThrough
+    {
+        return $this->hasManyThrough(Order::class, Product::class);
     }
 
     /** @return array<string, string> */

@@ -52,7 +52,11 @@ it('completes seller approval publication checkout and library access', function
     Passport::actingAs($buyer);
     $key = (string) Str::uuid();
     $orderId = $this->postJson('/api/orders', ['product_id' => $productId, 'checkout_key' => $key])->assertCreated()
-        ->assertJsonPath('data.amount_mmk', 0)->assertJsonPath('data.status', 'paid')->json('data.id');
+        ->assertJsonPath('data.amount_mmk', 0)->assertJsonPath('data.status', 'pending')->assertJsonPath('data.paid_at', null)->json('data.id');
+    $this->getJson('/api/library')->assertOk()->assertJsonCount(0, 'data');
+    Passport::actingAs($seller->fresh());
+    $this->postJson("/api/seller/orders/$orderId/approve")->assertOk()->assertJsonPath('data.status', 'paid');
+    Passport::actingAs($buyer);
     $this->getJson('/api/library')->assertOk()->assertJsonPath('data.0.id', $productId);
     $this->getJson('/api/library/'.$productId)->assertOk()->assertJsonCount(1, 'data.assets');
     Product::whereKey($productId)->update(['status' => 'archived', 'price_mmk' => 5000]);
@@ -69,6 +73,7 @@ it('rejects mismatched checkout keys duplicate access and another pending order'
     Passport::actingAs($buyer);
     $key = (string) Str::uuid();
     $this->postJson('/api/orders', ['product_id' => $product->id, 'checkout_key' => $key])->assertCreated();
+    app(CheckoutService::class)->approve($product->sellerProfile->user, Order::sole());
     $this->postJson('/api/orders', ['product_id' => $other->id, 'checkout_key' => $key])->assertConflict();
     $this->postJson('/api/orders', ['product_id' => $product->id, 'checkout_key' => (string) Str::uuid()])->assertConflict()->assertJsonPath('product_id', $product->id);
     $pending = Order::factory()->create(['buyer_id' => $buyer->id, 'product_id' => $other->id, 'status' => 'pending', 'paid_at' => null]);
@@ -121,12 +126,25 @@ it('revokes and regrants the single entitlement while retaining audit and order 
     $product = Product::factory()->published()->create();
     $buyer = User::factory()->create();
     $first = app(CheckoutService::class)->checkout($buyer, $product->id, (string) Str::uuid())['order'];
+    app(CheckoutService::class)->approve($product->sellerProfile->user, $first);
     $access = ProductAccess::sole();
     Passport::actingAs(User::factory()->create(['role' => 'admin']));
     $this->postJson('/api/admin/accesses/'.$access->id.'/revoke', ['reason' => 'Requested by buyer'])->assertNoContent();
     Passport::actingAs($buyer);
     $this->getJson('/api/library/'.$product->id)->assertNotFound();
+    $this->postJson('/api/orders', ['product_id' => $product->id, 'checkout_key' => $first->checkout_key])
+        ->assertOk()->assertJsonPath('data.id', $first->id)->assertJsonPath('data.status', 'paid');
+    $this->assertDatabaseCount('orders', 1);
+    $this->assertDatabaseCount('marketplace_audits', 3);
+    $this->getJson('/api/library/'.$product->id)->assertNotFound();
+    Passport::actingAs($product->sellerProfile->user);
+    $this->postJson("/api/seller/orders/{$first->id}/approve")->assertConflict();
+    Passport::actingAs($buyer);
     $secondId = $this->postJson('/api/orders', ['product_id' => $product->id, 'checkout_key' => (string) Str::uuid()])->assertCreated()->json('data.id');
+    expect($access->fresh()->revoked_at)->not->toBeNull();
+    $this->getJson('/api/library/'.$product->id)->assertNotFound();
+    app(CheckoutService::class)->approve($product->sellerProfile->user, Order::findOrFail($secondId));
+    $this->getJson('/api/library/'.$product->id)->assertOk();
     expect($access->fresh()->order_id)->toBe($secondId)->not->toBe($first->id);
     expect($access->fresh()->revoked_at)->toBeNull();
     $this->assertDatabaseCount('product_accesses', 1);
